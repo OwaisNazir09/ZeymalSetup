@@ -158,20 +158,39 @@
   into D:\Zeymal-Setup\files and checked, not downloaded again.
 
   ---------------------------------------------------------------
-  FILE 1: (Z_Replace_Base).zip
+  FILE 1: the base files - Z_Replace_Base folder
   ---------------------------------------------------------------
-  Downloaded to : D:\Zeymal-Setup\files\(Z_Replace_Base).zip
-  Extracted to  : D:\Zeymal-Setup\files\(Z_Replace_Base)\
+  On the server : Z_Replace_Base/ (each file on its own) and
+                  Z_Replace_Base.txt next to it, listing them, one
+                  per line (the server cannot be listed). Replacing
+                  a file - a new Zeymal.jar, say - is just uploading
+                  it over the old one: no zip to rebuild, no new list.
+                  When a file is ADDED, REMOVED or RENAMED, run
+                  Make-BaseList.bat next to your local copy of the
+                  folder and upload the new Z_Replace_Base.txt.
+  Downloaded to : D:\Zeymal-Setup\files\(Z_Replace_Base)\, file by
+                  file. Each is checked against the server's size and
+                  MD5 (ETag) and gets 3 attempts; one an earlier run
+                  already got whole is kept, so a re-run fetches only
+                  what is missing. A file that still fails is logged
+                  as a POSSIBLY BROKEN LINK.
+  Zip fallback  : while the server has no Z_Replace_Base.txt, setup
+                  uses (Z_Replace_Base).zip as before (extracted
+                  next to the downloads).
   Then copied   : D:\Zeymal-Setup\files\(Z_Replace_Base)\
                   --> D:\Zeymal\  (robocopy, once)
+                  Only a COMPLETE folder is copied (a finished folder
+                  download leaves (Z_Replace_Base).extracted, a
+                  finished zip extraction (Z_Replace_Base).zip.
+                  extracted): the copy happens once, so a partial
+                  copy would never be finished.
   Contents      : Core Zeymal application files that replace
-                  the default install (configs, libraries, etc.)
+                  the default install (configs, libraries, etc.),
+                  including Zeymal.jar: the app a new server starts
+                  with (Zeymal's update feed replaces it later).
   Not needed    : once it has been copied into the app folder, or
                   when an earlier setup installed Zeymal in
                   C:\Program Files (x86)\Zeymal.
-  Extract skip  : A marker file "(Z_Replace_Base).zip.extracted"
-                  is created next to the zip after extraction.
-                  If that marker exists, extraction is skipped.
 
   ---------------------------------------------------------------
   FILE 2: jre-8u271-windows-i586-iftw.zip
@@ -211,16 +230,40 @@
                   or an earlier setup's C:\Program Files (x86)\Zeymal).
 
   ---------------------------------------------------------------
-  FILE 4: Z_Reset_1034.zip
+  FILE 4: Z_Blank_1200.zip - the blank school database
   ---------------------------------------------------------------
-  Downloaded to : D:\Zeymal-Setup\files\Z_Reset_1034.zip
+  Downloaded to : D:\Zeymal-Setup\files\Z_Blank_1200.zip
   Extracted to  : D:\Zeymal-Setup\files\ashley_restore\
-  Backup file   : A .bak file inside that folder (SQL Server backup).
-                  If the file has no extension, the script checks
-                  for a TAPE header and renames it to Ashley.bak.
-  Purpose       : SQL Server database backup for the Ashley database.
-                  Restored into SQL Server in the final step.
+  Backup file   : Z_Blank_1200.bak (any .bak inside is used; a file
+                  without extension is accepted if it has a TAPE
+                  header and renamed to Ashley.bak).
+  Purpose       : The empty Ashley database a new school starts
+                  with, at release 1.2.0.0. Restored in step 13.
+                  It replaced Z_Reset_1034.zip (release 1.0.3.4),
+                  which is no longer on the server. setup.bat names
+                  it once, near the top: set "DbZipName=...".
+  Contents      : built from the zeymal-desktop-db repository (no
+                  school data): 1,393 procedures, 403 tables, the
+                  seed rows, one default employee (Emp1). Admin
+                  login password: admin. Photo/document FTP sources:
+                  user RT (setup sets RT's password, step 13).
+                  Update History starts empty (1.2.0.1 will register
+                  its release itself).
   Not needed    : once the Ashley database exists.
+
+  Making the next one (a newer release):
+    - Build it on SQL Server 2022 (or older), never on a newer one:
+      a backup restores only on the same or a newer SQL Server, and
+      setup installs 2022. (The development PC has only SQL 2025.)
+    - zeymal-desktop-db: tools\Build-Database.ps1 -Release <r>
+      -Database AshleyBlank_<r> -Create -AdminPassword 'admin'
+      -AppPassword 'master' (-SqlUser sa to sign in as sa). For a
+      server without git, build\server-build-<r>.zip holds the
+      release's files, the tool and SERVER-BUILD.txt.
+    - Rename the database files to Ashley / Ashley_log, BACKUP ...
+      WITH INIT, CHECKSUM, COPY_ONLY, RESTORE VERIFYONLY, zip the .bak
+      and upload it; then change DbZipName in setup.bat.
+    - The base files' Zeymal.jar should be the same release.
 
   ---------------------------------------------------------------
   INSTALLER FILES (downloaded to D:\Zeymal-Setup\)
@@ -506,7 +549,7 @@
   exists, nothing is restored (and the zip is not even downloaded).
   To start over on purpose, drop the database first (SSMS).
 
-  Source zip   : D:\Zeymal-Setup\files\Z_Reset_1034.zip
+  Source zip   : D:\Zeymal-Setup\files\Z_Blank_1200.zip (FILE 4)
   Extract dir  : D:\Zeymal-Setup\files\ashley_restore\
   Backup file  : <first .bak file found in extract dir>
                  If no .bak extension, checks for TAPE header bytes
@@ -552,13 +595,13 @@
     Zeymal.exe (installer)                   D:\Zeymal-Setup\Zeymal.exe
     (you install Zeymal into)            --> D:\Zeymal\
 
-  Zeymal server / (Z_Replace_Base).zip   --> D:\Zeymal-Setup\files\(Z_Replace_Base)\
+  Zeymal server / Z_Replace_Base/ (or the zip) --> D:\Zeymal-Setup\files\(Z_Replace_Base)\
     (then robocopy'd once to)            --> D:\Zeymal\
 
   Zeymal server / jre-8u271-....zip      --> D:\Zeymal-Setup\files\jre_extract\
     (also installed system-wide silently)
 
-  Zeymal server / Z_Reset_1034.zip       --> D:\Zeymal-Setup\files\ashley_restore\
+  Zeymal server / Z_Blank_1200.zip       --> D:\Zeymal-Setup\files\ashley_restore\
     Ashley.bak                           --> restored into SQL Server as [Ashley]
 
   SQL 2022 media (SQLEXPR_x64_ENU.exe)  --> D:\Zeymal-Setup\SQLMedia\
@@ -661,9 +704,9 @@
                      --> deleted once JRE 8u271 is installed
     Zeymal.zip + Zeymal.exe
                      --> deleted once Zeymal is installed
-    (Z_Replace_Base).zip + extracted folder
+    the base files' folder (and the zip, if it was used)
                      --> deleted once copied into the app folder
-    Z_Reset_1034.zip + ashley_restore
+    Z_Blank_1200.zip (or an old Z_Reset_1034.zip) + ashley_restore
                      --> deleted once the Ashley database exists
 
   Their ".part" and ".extracted" files go with them. D:\Zeymal-Setup\

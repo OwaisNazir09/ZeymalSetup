@@ -38,6 +38,10 @@ set "setupRegKey=HKLM\SOFTWARE\RationalTabs\ZeymalSetup"
 :: Our own copies of SQL Server 2022 Express, SSMS 20.2.1 and the full Java 8u271 installer, used
 :: when Microsoft's or Oracle's download does not give the right file.
 set "FallbackUrl=https://zml-installer.blr1.digitaloceanspaces.com/fallback/"
+:: The blank school database setup restores (on the download server): release 1.2.0.0, built with
+:: zeymal-desktop-db's tools\Build-Database.ps1 on SQL Server 2022 (see FULL_SETUP_DETAILS.txt, FILE 4).
+:: A newer template only needs this name changed. It replaced Z_Reset_1034.zip (release 1.0.3.4).
+set "DbZipName=Z_Blank_1200.zip"
 :: Start this run's log. Every step, decision and exit code is written to a timestamped file so a
 :: failure can be diagnosed after the window is gone. Passwords are NEVER written to it.
 set "warnCount=0"
@@ -1018,7 +1022,7 @@ for %%D in ("%ZeymalFiles%" "%legacyFiles%") do (
     if defined doneBase      call :Discard "%%~D\(Z_Replace_Base).zip" "%%~D\(Z_Replace_Base)"
     if defined doneJava      call :Discard "%%~D\jre-8u271-windows-i586-iftw.zip" "%%~D\jre_extract" "%%~D\jre-8u271-windows-i586.exe"
     if defined doneInstaller call :Discard "%%~D\Zeymal.zip"
-    if /i "!dbExists!"=="YES" call :Discard "%%~D\Z_Reset_1034.zip" "%%~D\ashley_restore"
+    if /i "!dbExists!"=="YES" call :Discard "%%~D\%DbZipName%" "%%~D\Z_Reset_1034.zip" "%%~D\ashley_restore"
 )
 :: The old script extracted the base and its installers into C:\Users\RT\zeymal itself.
 if defined doneBase      call :Discard "%legacyApp%\(Z_Replace_Base)"
@@ -1439,12 +1443,12 @@ set "ZeymalBaseUrl=https://zml-installer.blr1.digitaloceanspaces.com/"
 set "ZeymalRplaceXip=%ZeymalBaseUrl%(Z_Replace_Base).zip"
 set "ZeymalIftwInstaller=%ZeymalBaseUrl%jre-8u271-windows-i586-iftw.zip"
 set "Zeymalexe=%ZeymalBaseUrl%Zeymal.zip"
-set "ZeymalResetxip=%ZeymalBaseUrl%Z_Reset_1034.zip"
+set "ZeymalResetxip=%ZeymalBaseUrl%%DbZipName%"
 
 :: What an earlier run already installed is not downloaded again (its download was deleted).
 call :CheckDone
 call :QueryAshleyDb
-set "skipBase=" & set "skipJava=" & set "skipExe=" & set "skipReset="
+set "skipBase=" & set "skipJava=" & set "skipExe=" & set "skipReset=" & set "baseFail="
 if defined doneBase      set "skipBase=its files are already in place"
 if defined doneJava      set "skipJava=Java 8u271 is already installed"
 if defined doneInstaller set "skipExe=Zeymal is already installed"
@@ -1452,7 +1456,7 @@ if /i "!dbExists!"=="YES" set "skipReset=the Ashley database already exists"
 
 echo   Checking existing files ^(each is verified against the server before it is reused^)...
 echo   Target folder: %ZeymalFiles%
-for %%F in ("(Z_Replace_Base).zip" "jre-8u271-windows-i586-iftw.zip" "Zeymal.zip" "Z_Reset_1034.zip") do (
+for %%F in ("(Z_Replace_Base).zip" "jre-8u271-windows-i586-iftw.zip" "Zeymal.zip" "%DbZipName%") do (
     if exist "%ZeymalFiles%\%%~F" (
         for %%A in ("%ZeymalFiles%\%%~F") do echo     [FOUND] %%~F  ^(%%~zA bytes^)
     ) else (
@@ -1460,17 +1464,67 @@ for %%F in ("(Z_Replace_Base).zip" "jre-8u271-windows-i586-iftw.zip" "Zeymal.zip
     )
 )
 
-call :DownloadZeymalItem "ZeymalRplaceXip"     "(Z_Replace_Base).zip"            1 4 "!skipBase!"
-if !errorlevel! neq 0 exit /b 1
+:: The base files: one by one from the Z_Replace_Base folder on the server (no zip to rebuild when one
+:: file changes), or from (Z_Replace_Base).zip while the server has no file list for that folder.
+if defined skipBase (
+    call :DownloadZeymalItem "ZeymalRplaceXip" "(Z_Replace_Base).zip" 1 4 "!skipBase!"
+) else (
+    call :DownloadBaseFolder
+    set "bfRc=!errorlevel!"
+    rem Some base files failed: the other downloads still go ahead; this step reports the failure at the end.
+    if "!bfRc!"=="1" set "baseFail=1"
+    if "!bfRc!"=="2" (
+        echo     The server has no Z_Replace_Base.txt yet, so the zip is used instead.
+        call :DownloadZeymalItem "ZeymalRplaceXip" "(Z_Replace_Base).zip" 1 4
+        if !errorlevel! neq 0 exit /b 1
+    ) else (
+        rem A zip left by an earlier run must not be extracted over the newer folder.
+        call :Discard "%ZeymalFiles%\(Z_Replace_Base).zip"
+    )
+)
 call :DownloadZeymalItem "ZeymalIftwInstaller" "jre-8u271-windows-i586-iftw.zip" 2 4 "!skipJava!"
 if !errorlevel! neq 0 exit /b 1
 call :DownloadZeymalItem "Zeymalexe"           "Zeymal.zip"                      3 4 "!skipExe!"
 if !errorlevel! neq 0 exit /b 1
-call :DownloadZeymalItem "ZeymalResetxip"      "Z_Reset_1034.zip"                4 4 "!skipReset!"
+call :DownloadZeymalItem "ZeymalResetxip"      "%DbZipName%"                     4 4 "!skipReset!"
 if !errorlevel! neq 0 exit /b 1
+if defined baseFail (
+    echo   [WARN ] Some base files did not download ^(see above^). The next run downloads only those.
+    exit /b 1
+)
 
 echo   [ OK  ] All Zeymal files downloaded successfully.
 exit /b 0
+
+
+:: ============================================================
+:: :DownloadBaseFolder - downloads the base files one by one from the
+:: Z_Replace_Base folder on the download server, as listed in
+:: Z_Replace_Base.txt next to it (the server cannot be listed; the
+:: list is made by Make-BaseList.bat). Replacing one file there is
+:: enough to ship it: there is no zip to rebuild.
+:: Each file is checked against the server's size and MD5 (ETag) and
+:: gets 3 attempts; one an earlier run already got whole is kept. A
+:: file that still fails is logged as a possibly broken link.
+:: Returns 0 when every file is in, 1 when some failed, and 2 when
+:: the server has no Z_Replace_Base.txt (the zip is used instead).
+:: ============================================================
+:DownloadBaseFolder
+echo.
+echo   [File 1/4] Base files, one by one from the Z_Replace_Base folder on the server
+set "ZS_BASE_URL=%ZeymalBaseUrl%Z_Replace_Base/"
+set "ZS_LIST_URL=%ZeymalBaseUrl%Z_Replace_Base.txt"
+set "ZS_DEST=%ZeymalFiles%\(Z_Replace_Base)"
+set "ZS_LOG=!logFile!"
+:: (Z_Replace_Base).extracted marks a complete folder (step 9.5 copies only a complete one).
+del /f /q "%ZeymalFiles%\(Z_Replace_Base).extracted" >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}; $base = $env:ZS_BASE_URL; $dest = $env:ZS_DEST; $log = $env:ZS_LOG; function Log($m) { if ($log) { try { Add-Content -LiteralPath $log -Value ('[' + (Get-Date -Format 'HH:mm:ss.ff') + '] ' + $m) } catch {} } }; function Md5Ok($p, $etag) { if ($etag -notmatch '^[0-9a-fA-F]{32}$') { return $true }; $fs = [IO.File]::OpenRead($p); try { $h = -join ([Security.Cryptography.MD5]::Create().ComputeHash($fs) | ForEach-Object { $_.ToString('x2') }) } finally { $fs.Dispose() }; return ($h -eq $etag.ToLower()) }; try { $wc = New-Object Net.WebClient; $wc.Encoding = [Text.Encoding]::UTF8; $list = $wc.DownloadString($env:ZS_LIST_URL) } catch { exit 2 }; $items = @($list -split '\r?\n' | ForEach-Object { ($_.Trim()) -replace '\\', '/' } | Where-Object { $_ -and -not $_.StartsWith('#') }); if ($items.Count -eq 0) { Write-Host '    The file list on the server is empty.'; Log 'Z_Replace_Base.txt on the server is empty'; exit 1 }; $total = $items.Count; $n = 0; $bad = 0; $got = 0; $kept = 0; foreach ($rel in $items) { $n++; if ($rel -match '(^|/)\.\.(/|$)' -or $rel.StartsWith('/') -or $rel.Contains(':')) { $bad++; Write-Host ''; Write-Host ('    [ERROR] Not a valid path in the list: ' + $rel); Log ('Z_Replace_Base.txt has an invalid path: ' + $rel); continue }; $local = Join-Path $dest ($rel -replace '/', '\'); if ($rel.EndsWith('/')) { New-Item -ItemType Directory -Force -Path $local | Out-Null; continue }; $u = $base + (($rel -split '/' | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/'); $ok = $false; $err = ''; for ($try = 1; $try -le 3; $try++) { try { $rq = [Net.WebRequest]::Create($u); $rq.Method = 'HEAD'; $rq.Timeout = 60000; $rs = $rq.GetResponse(); $size = $rs.ContentLength; $etag = ([string]$rs.Headers['ETag']).Trim([char]34); $rs.Close(); if ((Test-Path -LiteralPath $local) -and ((Get-Item -LiteralPath $local).Length -eq $size) -and (Md5Ok $local $etag)) { $ok = $true; $kept++; break }; New-Item -ItemType Directory -Force -Path (Split-Path -Parent $local) | Out-Null; $part = $local + '.part'; $rq = [Net.WebRequest]::Create($u); $rq.Timeout = 60000; $rq.ReadWriteTimeout = 300000; $rs = $rq.GetResponse(); $in = $rs.GetResponseStream(); $out = [IO.File]::Create($part); try { $in.CopyTo($out) } finally { $out.Close(); $in.Close(); $rs.Close() }; $len = (Get-Item -LiteralPath $part).Length; if ($size -ge 0 -and $len -ne $size) { throw ('only ' + $len + ' of ' + $size + ' bytes arrived') }; if (-not (Md5Ok $part $etag)) { throw 'the checksum differs from the server copy' }; if (Test-Path -LiteralPath $local) { Remove-Item -LiteralPath $local -Force }; Move-Item -LiteralPath $part -Destination $local; $ok = $true; $got++; break } catch { $x = $_.Exception; while ($x.InnerException) { $x = $x.InnerException }; $err = $x.Message; Remove-Item -LiteralPath ($local + '.part') -Force -ErrorAction SilentlyContinue; Log ('base file ' + $rel + ': download attempt ' + $try + ' of 3 failed (' + $err + '): ' + $u); if ($try -lt 3) { Start-Sleep -Seconds 5 } } }; if ($ok) { Write-Host -NoNewline ([string][char]13 + ('    [{0}/{1}] {2}' -f $n, $total, $rel).PadRight(100).Substring(0, 100)) } else { $bad++; Write-Host ''; Write-Host ('    [ERROR] ' + $rel + ': ' + $err); Log ('POSSIBLY BROKEN LINK - base file ' + $rel + ' failed 3 download attempts: ' + $u) } }; Write-Host ''; Write-Host ('    {0} downloaded, {1} already here, {2} failed.' -f $got, $kept, $bad); if ($bad -gt 0) { exit 1 } else { exit 0 }"
+set "bfRc=!errorlevel!"
+set "ZS_BASE_URL=" & set "ZS_LIST_URL=" & set "ZS_DEST=" & set "ZS_LOG="
+if "!bfRc!"=="0" >"%ZeymalFiles%\(Z_Replace_Base).extracted" echo complete
+if "!bfRc!"=="0" call :Log "Base files: downloaded from the Z_Replace_Base folder"
+if "!bfRc!"=="1" call :Log "Base files: some files of the Z_Replace_Base folder could not be downloaded"
+exit /b %bfRc%
 
 
 :: ============================================================
@@ -1748,17 +1802,23 @@ exit /b 0
 
 :: ============================================================
 :: Deploy Zeymal files: extract (Z_Replace_Base).zip (step 9.5
-:: copies it into the app folder) and Zeymal.zip (the Zeymal.exe
-:: installer) into the downloads folder.
+:: copies it into the app folder; when the base files came as a
+:: folder there is nothing to extract) and Zeymal.zip (the
+:: Zeymal.exe installer) into the downloads folder.
 :: ============================================================
 :DeployZeymalFiles
 call :CheckDone
 
 if defined doneBase (
     echo   [ OK  ] The base files are already in place. Skipping.
-) else (
+) else if exist "%ZeymalFiles%\(Z_Replace_Base).zip" (
     call :ExtractZip "%ZeymalFiles%\(Z_Replace_Base).zip" "%ZeymalFiles%" "(Z_Replace_Base).zip"
     if !errorlevel! neq 0 call :ackWarn
+) else if exist "%ZeymalFiles%\(Z_Replace_Base)\" (
+    echo   [ OK  ] The base files were downloaded as a folder: nothing to extract.
+) else (
+    echo   [WARN ] The base files are missing: neither the folder nor the zip was downloaded.
+    call :ackWarn
 )
 
 if defined doneInstaller (
@@ -1900,6 +1960,16 @@ if exist "%sourceFolder%" (
 ) else (
     echo   [ERROR] Source folder DOES NOT EXIST!
     dir "%sourceFolder%" 2>nul
+    pause
+    exit /b 1
+)
+:: Copy only a complete folder: the base is copied once, so a partial copy would never be finished.
+:: A finished zip extraction leaves (Z_Replace_Base).zip.extracted, a finished folder download
+:: (Z_Replace_Base).extracted.
+if not exist "%ZeymalFiles%\(Z_Replace_Base).zip.extracted" if not exist "%ZeymalFiles%\(Z_Replace_Base).extracted" (
+    echo   [ERROR] The base files are incomplete ^(some did not download^), so they are not copied.
+    echo           Run setup.bat again: it downloads only the missing files.
+    call :Log "Base files incomplete: not copied into the app folder"
     pause
     exit /b 1
 )
@@ -2107,10 +2177,10 @@ exit /b 0
 
 
 :: ============================================================
-:: Restore the Ashley database from Z_Reset*.zip
+:: Restore the Ashley database from the blank database zip (%DbZipName%)
 :: ============================================================
 :RestoreAshleyDb
-set "resetZip=%ZeymalFiles%\Z_Reset_1034.zip"
+set "resetZip=%ZeymalFiles%\%DbZipName%"
 set "restoreDir=%ZeymalFiles%\ashley_restore"
 
 sc query "MSSQL$SQLEXPRESS" >nul 2>&1
@@ -2131,13 +2201,13 @@ if /i "!dbExists!"=="YES" (
 )
 
 if not exist "%resetZip%" (
-    echo   [SKIP ] Z_Reset_1034.zip not found; skipping DB restore.
+    echo   [SKIP ] %DbZipName% not found; skipping DB restore.
     exit /b 0
 )
 
-call :ExtractZip "%resetZip%" "%restoreDir%" "Z_Reset_1034.zip"
+call :ExtractZip "%resetZip%" "%restoreDir%" "%DbZipName%"
 if !errorlevel! neq 0 (
-    echo   [ERROR] Failed to extract Z_Reset_1034.zip.
+    echo   [ERROR] Failed to extract %DbZipName%.
     exit /b 1
 )
 
@@ -2159,7 +2229,7 @@ if not defined bakFile (
     )
 )
 if not defined bakFile (
-    echo   [ERROR] No .bak file ^(and no TAPE-format backup^) found inside Z_Reset_1034.zip.
+    echo   [ERROR] No .bak file ^(and no TAPE-format backup^) found inside %DbZipName%.
     exit /b 1
 )
 echo   Backup file: !bakFile!
