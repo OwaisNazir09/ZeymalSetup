@@ -144,7 +144,7 @@
   How every Zeymal file is downloaded
   -----------------------------------
   Not at all when what it installs is already in place (listed per
-  file below), e.g. on the re-run after the IIS reboot.
+  file below), e.g. on the run that continues after the IIS restart.
   Otherwise it is downloaded into "<name>.part" and renamed to its
   real name only after it is checked against the server:
     - the size the server reports,
@@ -434,40 +434,66 @@
   SECTION 6 - IIS INSTALLATION (Step 11)
 =====================================================================
 
-  The following Windows Features are enabled via PowerShell
-  (Enable-WindowsOptionalFeature -Online):
+  Only the features Zeymal uses are turned on (14, since 2026-11-26),
+  in ONE dism.exe run
+  (dism /Online /Enable-Feature /FeatureName:... /All /NoRestart),
+  which shows a progress bar. On a new server it can take 10 minutes
+  or more, longer while Windows Update is busy. If dism cannot turn
+  them on together, setup tries them one at a time and names any
+  that fail (dism's log: C:\Windows\Logs\DISM\dism.log).
+  (Until 2026-11-26 setup made one hidden PowerShell call per feature:
+  many quiet minutes showing only "WARNING: Restart is suppressed
+  because NoRestart is specified.")
 
-    IIS-WebServerRole
-    IIS-WebServer
-    IIS-CommonHttpFeatures
+    IIS-WebServerRole              the web server (IIS) itself,
+    IIS-WebServer                    incl. appcmd.exe, setup's IIS tool
+    IIS-CommonHttpFeatures         heading for the next three
+    IIS-StaticContent              serves the files under /RT
     IIS-DefaultDocument
-    IIS-DirectoryBrowsing
     IIS-HttpErrors
-    IIS-StaticContent
-    IIS-HttpRedirect
-    IIS-ApplicationDevelopment
-    IIS-NetFxExtensibility45
-    IIS-ISAPIExtensions
-    IIS-ISAPIFilter
-    IIS-ASPNET45
-    IIS-HealthAndDiagnostics
-    IIS-HttpLogging
-    IIS-Security
+    IIS-HealthAndDiagnostics       heading
+    IIS-HttpLogging                IIS's request logs
+    IIS-Security                   heading
     IIS-RequestFiltering
-    IIS-BasicAuthentication
-    IIS-Performance
-    IIS-WebServerManagementTools
-    IIS-ManagementConsole
-    IIS-ManagementScriptingTools
-    IIS-FTPServer
-    IIS-FTPSvc
-    IIS-FTPExtensibility
+    IIS-WebServerManagementTools   heading
+    IIS-ManagementConsole          IIS Manager, for technicians
+    IIS-FTPServer                  heading
+    IIS-FTPSvc                     the FTP site RT
 
-  NOTE: After enabling these features Windows may need a reboot
-  before appcmd.exe (the IIS config tool) becomes available.
-  If setup detects appcmd.exe is missing it schedules a reboot
-  and tells you to re-run setup.bat after logging back in.
-  appcmd.exe location: C:\Windows\system32\inetsrv\appcmd.exe
+  What Zeymal uses on the school server: plain file downloads from
+  http://<server>/RT (photos, documents; no sign-in) and the FTP site
+  RT (uploads; FTP's own sign-in). Nothing there runs ASP.NET: the
+  app's one upload page is on the cloud server.
+  No longer turned on (until 2026-11-26 setup also enabled them):
+  ASP.NET 4.5 and its .NET/ISAPI parts (IIS-ApplicationDevelopment,
+  IIS-NetFxExtensibility45, IIS-ISAPIExtensions, IIS-ISAPIFilter,
+  IIS-ASPNET45: the heaviest part of the step), IIS-BasicAuthentication
+  (HTTP sign-in), IIS-DirectoryBrowsing, IIS-HttpRedirect,
+  IIS-Performance (an empty heading), IIS-ManagementScriptingTools
+  (the PowerShell IIS module; setup uses appcmd) and
+  IIS-FTPExtensibility (custom FTP sign-in providers). A server set
+  up earlier keeps them: setup never turns a feature off.
+
+  RESTARTS
+  - dism exit code 3010 = done, but Windows wants a restart. IIS
+    normally works at once, so setup carries on; its summary asks for
+    a restart when you are done. Setup does NOT need to run again.
+  - Step 12 checks that IIS is usable: appcmd.exe
+    (C:\Windows\system32\inetsrv\appcmd.exe) is there and the web
+    (W3SVC) and FTP (FTPSVC) services run. Only when they are not
+    does setup wait for a restart: it finishes the other steps, sets
+    itself to continue after the restart (a one-time scheduled task,
+    ZeymalSetupResume, that starts "setup.bat /resume" as
+    administrator when the same Windows user signs in again), and
+    restarts Windows (Y, or no answer within 30 seconds; N = restart
+    yourself later). After the restart, sign in: setup opens by
+    itself, deletes the task, skips the finished steps (it does not
+    offer SSMS again; on a server restricted to sa it asks for the sa
+    password as any re-run does) and completes step 12.
+  - Setup restarts Windows for IIS only once. If IIS is still not
+    usable after that restart, it says so and does not restart again:
+    check "Turn Windows features on or off" > Internet Information
+    Services, then run setup.bat again.
 
 
 =====================================================================
@@ -673,11 +699,12 @@
     - Zip already extracted (marker file exists)? --> skips extract
     - SSMS already installed? --> skips SSMS install
 
-  If IIS tools are not available (appcmd.exe missing):
-    The script will tell you to reboot.
-    After rebooting and logging back in, run setup.bat again.
-    All already-done steps will be skipped automatically.
-    Step 12 (IIS/FTP config) will then complete.
+  If IIS is not usable yet at step 12 (appcmd.exe or the web/FTP
+  services missing):
+    Setup restarts Windows (once) and continues by itself when you
+    sign in again as the same user; see SECTION 6, RESTARTS. If it
+    could not set that up, it says so: then run setup.bat again
+    after the restart. Already-done steps are skipped.
 
   SQL restore fails?
     Open SSMS, connect to .\SQLEXPRESS with SQL Server Authentication,

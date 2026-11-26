@@ -27,14 +27,21 @@ set "ZS_SELF="
 :: console stays open no matter how or where the script exits.
 :: ============================================================
 if /I not "%~1"=="__keepopen__" (
-    %comspec% /k call "%~f0" __keepopen__
+    %comspec% /k call "%~f0" __keepopen__ %*
     exit /b
 )
+:: This file's full path, for the task that continues setup after a restart (shift also moves %0).
+set "setupSelf=%~f0"
 shift
+:: /resume = started by that task, after the restart setup asked for.
+set "resumeRun="
+if /I "%~1"=="/resume" set "resumeRun=1"
 setlocal enabledelayedexpansion
 title Zeymal Environment Setup
 :: Setup's own state (chosen folders, finished steps), so a re-run picks up where the last one left off.
 set "setupRegKey=HKLM\SOFTWARE\RationalTabs\ZeymalSetup"
+:: The one-time task that starts setup again at the next sign-in when IIS needs a restart (step 12).
+set "resumeTask=ZeymalSetupResume"
 :: Our own copies of SQL Server 2022 Express, SSMS 20.2.1 and the full Java 8u271 installer, used
 :: when Microsoft's or Oracle's download does not give the right file.
 set "FallbackUrl=https://zml-installer.blr1.digitaloceanspaces.com/fallback/"
@@ -86,6 +93,15 @@ if errorlevel 1 (
     goto :fatal
 )
 echo   [ OK  ] Running with administrator privileges.
+:: The continue-after-restart task runs once: this run is it, or setup was started by hand first.
+schtasks /query /tn "%resumeTask%" >nul 2>&1 && (
+    schtasks /delete /tn "%resumeTask%" /f >nul 2>&1
+    call :Log "Removed the continue-after-restart task"
+)
+if defined resumeRun (
+    echo   [NOTE ] Continuing after the restart: the finished steps are skipped.
+    call :Log "Started by the continue-after-restart task"
+)
 echo.
 
 :: ------------------------------------------------------------
@@ -327,27 +343,52 @@ echo     * Restart Zeymal and login with admin/admin
 echo ============================================================
 echo.
 if defined needsReboot (
+    call :ScheduleResume
+    set "srRc=!errorlevel!"
     echo ============================================================
-    echo   REBOOT REQUIRED
-    echo ============================================================
-    echo   Windows must restart to finish activating IIS management
-    echo   tools ^(appcmd.exe^). Without this, the "RT" virtual
-    echo   directory and FTP site cannot be configured.
-    echo.
-    echo   After the machine reboots and you log back in, run
-    echo   setup.bat AGAIN ^(as Administrator^). The earlier steps
-    echo   will detect existing state and skip; step [12/13] will
-    echo   then complete successfully.
-    echo ============================================================
-    echo.
-    choice /c YN /t 30 /d Y /m "Reboot now to finish IIS setup"
-    if !errorlevel! equ 1 (
-        echo   Rebooting in 10 seconds. Save any open work now.
-        shutdown /r /t 10 /c "Zeymal setup: rebooting to activate IIS. Re-run setup.bat after login."
-        exit /b 0
+    if "!srRc!"=="2" (
+        echo   IIS IS STILL NOT READY
+        echo ============================================================
+        echo   Windows was restarted for IIS, but IIS and FTP are still not
+        echo   ready ^(missing:!iisMissing!^), so the "RT" web folder and
+        echo   FTP site are not set up. Another restart will not help:
+        echo   check "Turn Windows features on or off" ^> Internet
+        echo   Information Services ^(step 11^), then run setup.bat again.
+        echo ============================================================
+        call :ackWarn
+    ) else (
+        echo   RESTART NEEDED
+        echo ============================================================
+        echo   Windows must restart before IIS and FTP can be set up
+        echo   ^(the "RT" web folder and FTP site, step 12^).
+        if "!srRc!"=="0" (
+            echo   After the restart, sign in again as %USERNAME%: setup opens
+            echo   by itself, skips the finished steps and completes step 12.
+        ) else (
+            echo   After the restart, sign in and run setup.bat again as
+            echo   administrator: it skips the finished steps.
+        )
+        echo ============================================================
+        echo.
+        choice /c YN /t 30 /d Y /m "Restart now"
+        if !errorlevel! equ 1 (
+            echo   Restarting in 10 seconds. Save any open work now.
+            call :Log "Restarting Windows for IIS"
+            shutdown /r /t 10 /c "Zeymal setup: restarting to finish IIS. Setup continues after you sign in."
+            exit /b 0
+        )
+        if "!srRc!"=="0" (
+            echo   Restart skipped. Restart Windows yourself: setup continues
+            echo   by itself when you sign in again.
+        ) else (
+            echo   Restart skipped. Restart Windows yourself, then run setup.bat again.
+        )
+        echo.
     )
-    echo   Reboot skipped. You MUST reboot manually before re-running setup.bat,
-    echo   otherwise IIS configuration will keep failing.
+)
+if not defined needsReboot if defined featuresNeedRestart (
+    echo   Windows asked for a restart to finish turning on IIS and FTP. Restart this
+    echo   server when you are done here; setup does not need to run again for it.
     echo.
 )
 
@@ -941,6 +982,8 @@ exit /b 0
 set "wantSsms=0"
 call :DetectSsms
 if "!SsmsFound!"=="1" exit /b 0
+:: Continuing after a restart: SSMS was offered before it.
+if defined resumeRun exit /b 0
 echo.
 echo   SQL Server Management Studio ^(SSMS^) is not installed. It is optional: Zeymal does not
 echo   need it, and SSMS on another PC can connect to this server as sa.
@@ -2064,10 +2107,62 @@ exit /b 0
 :: Enable IIS + FTP Windows features
 :: ============================================================
 :EnableIisFeatures
-echo   Enabling IIS + FTP Windows features (this can take a minute)...
-powershell -NoProfile -Command "$features = 'IIS-WebServerRole','IIS-WebServer','IIS-CommonHttpFeatures','IIS-DefaultDocument','IIS-DirectoryBrowsing','IIS-HttpErrors','IIS-StaticContent','IIS-HttpRedirect','IIS-ApplicationDevelopment','IIS-NetFxExtensibility45','IIS-ISAPIExtensions','IIS-ISAPIFilter','IIS-ASPNET45','IIS-HealthAndDiagnostics','IIS-HttpLogging','IIS-Security','IIS-RequestFiltering','IIS-BasicAuthentication','IIS-Performance','IIS-WebServerManagementTools','IIS-ManagementConsole','IIS-ManagementScriptingTools','IIS-FTPServer','IIS-FTPSvc','IIS-FTPExtensibility'; $bad=$false; foreach ($f in $features) { try { Enable-WindowsOptionalFeature -Online -FeatureName $f -All -NoRestart -ErrorAction Stop | Out-Null } catch { Write-Host ('  [WARN ] Could not enable ' + $f + ': ' + $_.Exception.Message); $bad=$true } }; if ($bad) { exit 1 } else { exit 0 }"
-if !errorlevel! neq 0 (
-    echo   [WARN ] Some IIS/FTP features did not enable cleanly. Check "Turn Windows features on or off".
+:: One dism.exe run turns on all the features in a single servicing pass and shows a progress bar.
+:: (One hidden Enable-WindowsOptionalFeature call per feature started Windows servicing 25 times and
+:: printed nothing for many minutes but "Restart is suppressed because NoRestart is specified".)
+:: dism exits 0 when done and 3010 when done but Windows wants a restart; that restart can wait for
+:: the end of setup (step 12 does not need it).
+set "dismExe=%SystemRoot%\System32\dism.exe"
+:: A 32-bit window on 64-bit Windows must use the 64-bit dism.
+if exist "%SystemRoot%\Sysnative\dism.exe" set "dismExe=%SystemRoot%\Sysnative\dism.exe"
+:: Only what Zeymal uses on the school server: plain file downloads from /RT (photos, documents; no
+:: sign-in) and the FTP site RT (uploads; FTP's own sign-in), plus logging, request filtering and the
+:: IIS Manager for technicians. Not enabled (not used here; an existing server keeps what it has):
+:: ASP.NET 4.5 and its .NET/ISAPI parts (the heaviest part, and nothing here runs ASP.NET - the app's
+:: one upload page is on the cloud), HTTP Basic sign-in, directory browsing, HTTP redirect, the empty
+:: Performance heading, the PowerShell IIS module (setup uses appcmd, part of the web server) and FTP
+:: extensibility (custom FTP sign-in providers).
+set "iisFeatureList=IIS-WebServerRole IIS-WebServer IIS-CommonHttpFeatures IIS-StaticContent IIS-DefaultDocument IIS-HttpErrors IIS-HealthAndDiagnostics IIS-HttpLogging IIS-Security IIS-RequestFiltering IIS-WebServerManagementTools IIS-ManagementConsole IIS-FTPServer IIS-FTPSvc"
+set "iisFeatureArgs="
+for %%F in (%iisFeatureList%) do set "iisFeatureArgs=!iisFeatureArgs! /FeatureName:%%F"
+echo   Turning on the IIS + FTP Windows features in one go. On a new server this can take
+echo   10 minutes or more, longer while Windows Update is busy: the bar below moves as
+echo   Windows works. Do not close this window.
+"%dismExe%" /Online /Enable-Feature!iisFeatureArgs! /All /NoRestart
+set "dismRc=!errorlevel!"
+call :Log "IIS/FTP features: dism exit code !dismRc!"
+if "!dismRc!"=="3010" (
+    set "featuresNeedRestart=1"
+    set "dismRc=0"
+)
+if "!dismRc!"=="0" (
+    echo   [ OK  ] IIS + FTP features enabled.
+    exit /b 0
+)
+
+:: Together failed (a feature this Windows does not have, say): try them one at a time, so the
+:: others still go on and the failed ones are named.
+echo   [WARN ] dism could not turn them on together ^(exit code !dismRc!^). Trying one at a time...
+set "iisBad="
+for %%F in (%iisFeatureList%) do (
+    echo     %%F ...
+    "%dismExe%" /Online /Enable-Feature /FeatureName:%%F /All /NoRestart /Quiet >nul
+    set "fRc=!errorlevel!"
+    if "!fRc!"=="3010" (
+        set "featuresNeedRestart=1"
+        set "fRc=0"
+    )
+    if "!fRc!"=="0" (
+        echo       done
+    ) else (
+        echo       FAILED ^(dism exit code !fRc!^)
+        set "iisBad=1"
+        call :Log "IIS/FTP feature %%F: dism exit code !fRc!"
+    )
+)
+if defined iisBad (
+    echo   [WARN ] Some IIS/FTP features did not turn on ^(named above^). Check "Turn Windows
+    echo           features on or off"; dism's own log is %SystemRoot%\Logs\DISM\dism.log
     call :ackWarn
 ) else (
     echo   [ OK  ] IIS + FTP features enabled.
@@ -2081,13 +2176,18 @@ exit /b 0
 :: ============================================================
 :ConfigureIisSites
 set "appcmd=%windir%\system32\inetsrv\appcmd.exe"
-if not exist "%appcmd%" (
-    echo   [SKIP ] appcmd.exe not found. IIS management tools become available only after a reboot.
-    echo           A reboot will be scheduled after this run finishes. Re-run setup.bat after login.
+:: Windows' own "restart wanted" (step 11) is not a reason to stop here: IIS normally works at once.
+:: Only an IIS that is not usable yet waits for the restart.
+call :IisReady
+if !errorlevel! neq 0 (
+    echo   [SKIP ] IIS is not ready yet ^(missing:!iisMissing!^): Windows must restart first.
+    echo           Setup finishes the other steps, then restarts Windows and continues by itself.
     set "needsReboot=1"
-    call :Log "appcmd.exe not present; IIS config deferred, reboot required before re-run."
+    call :Log "IIS not ready (missing:!iisMissing!); IIS config waits for a restart"
     exit /b 0
 )
+:: IIS is ready: a restart asked for earlier has done its job.
+reg delete "%setupRegKey%" /v IisRestartBoot /f >nul 2>&1
 
 :: A server set up by the old script keeps the school's files in C:\Users\RT\zeymal. They move
 :: to the app folder now, right before IIS and FTP are pointed there. If the move fails, IIS
@@ -2151,6 +2251,61 @@ if !errorlevel! neq 0 (
     echo   [ OK  ] Firewall: FTP Server program group enabled, TCP inbound port 21 allowed.
 )
 exit /b 0
+
+
+:: ============================================================
+:: :IisReady - IIS can be set up: appcmd.exe is there and the web
+:: (W3SVC) and FTP (FTPSVC) services run (they are started if they
+:: are stopped). Returns 1 and lists what is missing in iisMissing.
+:: ============================================================
+:IisReady
+set "iisMissing="
+if not exist "%appcmd%" set "iisMissing= appcmd.exe"
+for %%S in (W3SVC FTPSVC) do (
+    sc query %%S >nul 2>&1
+    if errorlevel 1 (
+        set "iisMissing=!iisMissing! %%S"
+    ) else (
+        net start %%S >nul 2>&1
+        sc query %%S | find "RUNNING" >nul || set "iisMissing=!iisMissing! %%S-not-running"
+    )
+)
+if defined iisMissing exit /b 1
+exit /b 0
+
+
+:: ============================================================
+:: :ScheduleResume - makes setup continue by itself after the
+:: restart IIS needs: a one-time task starts "setup.bat /resume"
+:: as administrator when this user signs in again (setup deletes
+:: the task as it starts). Returns 0 when the task is set, 1 when
+:: it could not be (the operator runs setup.bat again by hand),
+:: and 2 when Windows was already restarted for IIS and IIS is
+:: still not ready: another restart would not help.
+:: ============================================================
+:ScheduleResume
+set "bootTime="
+for /f %%T in ('powershell -NoProfile -Command "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString('yyyyMMddHHmmss')"') do set "bootTime=%%T"
+call :RegGet IisRestartBoot prevBoot
+if defined prevBoot if defined bootTime if not "!prevBoot!"=="!bootTime!" (
+    call :Log "IIS still not ready after the restart asked for (boot !prevBoot!); no further restart"
+    rem Not this time; a later run (after the features are fixed) may ask for one restart again.
+    reg delete "%setupRegKey%" /v IisRestartBoot /f >nul 2>&1
+    exit /b 2
+)
+if defined bootTime call :RegSet IisRestartBoot "!bootTime!"
+set "ZS_SELF=!setupSelf!"
+set "ZS_TASK=%resumeTask%"
+powershell -NoProfile -Command "try { $u = [Security.Principal.WindowsIdentity]::GetCurrent().Name; $q = [string][char]34; $a = New-ScheduledTaskAction -Execute $env:ComSpec -Argument ('/c ' + $q + $q + $env:ZS_SELF + $q + ' /resume' + $q) -WorkingDirectory (Split-Path $env:ZS_SELF); $t = New-ScheduledTaskTrigger -AtLogOn -User $u; $p = New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest; $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); Register-ScheduledTask -TaskName $env:ZS_TASK -Action $a -Trigger $t -Principal $p -Settings $s -Force -ErrorAction Stop | Out-Null; exit 0 } catch { Write-Host ('  [WARN ] Setup could not set itself to continue after the restart: ' + $_.Exception.Message); exit 1 }"
+set "srRc=!errorlevel!"
+set "ZS_SELF="
+set "ZS_TASK="
+if "!srRc!"=="0" (
+    call :Log "Setup continues after the restart: task %resumeTask% at the sign-in of %USERDOMAIN%\%USERNAME%"
+    exit /b 0
+)
+call :Log "Could not create the continue-after-restart task"
+exit /b 1
 
 
 :: ============================================================
